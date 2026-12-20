@@ -1,8 +1,12 @@
 'use client'
 
 import { useMemo, useState } from 'react'
+import { Download } from 'lucide-react'
 import { useSensorHistory, useSensorHourly, useSensorAnomalies } from '@/hooks/useSensorData'
 import { useWSStore } from '@/hooks/useSensorWebSocket'
+import { sensorsApi } from '@/lib/api'
+import { mockSensorReadings } from '@/lib/mockData'
+import { Button } from '@/components/ui/button'
 import SensorChart from '@/components/sensors/SensorChart'
 import SensorTable from '@/components/sensors/SensorTable'
 import type { HourlySensorReading, SensorReading } from '@/types'
@@ -35,11 +39,64 @@ const VIEW_OPTIONS: Array<{ value: ViewMode; label: string }> = [
 ]
 
 const HOURLY_HOURS = 168
+const IS_DEMO = process.env.NEXT_PUBLIC_DEMO_MODE === 'true'
+
+const CSV_FIELDS: Array<keyof SensorReading> = [
+  'timestamp',
+  'ph',
+  'tds',
+  'turbidity',
+  'temperature',
+  'water_level',
+  'score_overall',
+  'score_bathroom',
+  'score_kitchen',
+  'score_laundry',
+  'score_garden',
+  'is_sudden_change',
+  'anomaly_parameter',
+]
+
+function buildDemoCsvBlob(): Blob {
+  const escapeCsv = (value: unknown) => {
+    if (value === null || value === undefined) return ''
+    const str = String(value)
+    return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str
+  }
+  const rows = [...mockSensorReadings].reverse()
+  const lines = [
+    CSV_FIELDS.join(','),
+    ...rows.map((row) => CSV_FIELDS.map((field) => escapeCsv(row[field])).join(',')),
+  ]
+  return new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8' })
+}
 
 export default function SensorsPage() {
   const [view, setView] = useState<ViewMode>('24h')
+  const [isExporting, setIsExporting] = useState(false)
+  const [exportError, setExportError] = useState<string | null>(null)
   const isHourly = view === 'hourly'
   const hours = isHourly ? HOURLY_HOURS : Number.parseInt(view, 10)
+
+  const handleExport = async () => {
+    setIsExporting(true)
+    setExportError(null)
+    try {
+      const blob = IS_DEMO ? buildDemoCsvBlob() : await sensorsApi.exportCsv(hours)
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `sensor-readings-${hours}h.csv`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+    } catch {
+      setExportError('Gagal mengekspor data CSV. Periksa koneksi ke server dan coba lagi.')
+    } finally {
+      setIsExporting(false)
+    }
+  }
 
   const { data: history, isLoading: historyLoading } = useSensorHistory(hours, !isHourly)
   const { data: hourly, isLoading: hourlyLoading } = useSensorHourly(HOURLY_HOURS, isHourly)
@@ -74,16 +131,37 @@ export default function SensorsPage() {
           <h1 className="text-xl font-semibold tracking-tight">Data Sensor</h1>
           <p className="text-sm text-muted-foreground mt-0.5">Riwayat pembacaan sensor</p>
         </div>
-        <select
-          value={view}
-          onChange={(e) => setView(e.target.value as ViewMode)}
-          className="h-9 rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring text-foreground w-full sm:w-auto"
-        >
-          {VIEW_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>{option.label}</option>
-          ))}
-        </select>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <select
+            value={view}
+            onChange={(e) => setView(e.target.value as ViewMode)}
+            className="h-9 rounded-md border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring text-foreground w-full sm:w-auto"
+          >
+            {VIEW_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+          <Button
+            variant="outline"
+            size="lg"
+            onClick={handleExport}
+            disabled={isExporting}
+            className="w-full sm:w-auto px-3"
+          >
+            <Download className="size-4" />
+            {isExporting ? 'Mengekspor...' : 'Ekspor CSV'}
+          </Button>
+        </div>
       </div>
+
+      {exportError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-200 bg-rose-50/60 px-4 py-3 text-sm text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200"
+        >
+          {exportError}
+        </div>
+      )}
 
       {isLoading ? (
         <div className="grid sm:grid-cols-2 gap-4">

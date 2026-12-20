@@ -47,6 +47,15 @@ export const sensorsApi = {
     api
       .get<SensorReading[]>('/sensors/anomalies', { params: { hours } })
       .then((r) => r.data),
+
+  exportCsv: (hours = 720) =>
+    api
+      .get<Blob>('/sensors/export', {
+        params: { hours },
+        responseType: 'blob',
+        timeout: 60_000,
+      })
+      .then((r) => r.data),
 }
 
 // Valves
