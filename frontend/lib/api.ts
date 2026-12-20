@@ -38,9 +38,11 @@ export const sensorsApi = {
       .get<SensorReading[]>('/sensors/history', { params: { hours } })
       .then((r) => r.data),
 
-  hourly: (hours = 168) =>
+  hourly: (hours = 168, all = false) =>
     api
-      .get<HourlySensorReading[]>('/sensors/hourly', { params: { hours } })
+      .get<HourlySensorReading[]>('/sensors/hourly', {
+        params: all ? { all: true } : { hours },
+      })
       .then((r) => r.data),
 
   anomalies: (hours = 72) =>
@@ -48,10 +50,10 @@ export const sensorsApi = {
       .get<SensorReading[]>('/sensors/anomalies', { params: { hours } })
       .then((r) => r.data),
 
-  exportCsv: (hours = 720) =>
+  exportCsv: (hours = 720, all = false) =>
     api
       .get<Blob>('/sensors/export', {
-        params: { hours },
+        params: all ? { all: true } : { hours },
         responseType: 'blob',
         timeout: 60_000,
       })

@@ -1,11 +1,14 @@
 'use client'
 
 import { useMemo, useState } from 'react'
+import { format } from 'date-fns'
+import { id as idLocale } from 'date-fns/locale'
 import { Download } from 'lucide-react'
 import { useSensorHistory, useSensorHourly, useSensorAnomalies } from '@/hooks/useSensorData'
 import { useWSStore } from '@/hooks/useSensorWebSocket'
 import { sensorsApi } from '@/lib/api'
 import { mockSensorReadings } from '@/lib/mockData'
+import { toUtcDate } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import SensorChart from '@/components/sensors/SensorChart'
 import SensorTable from '@/components/sensors/SensorTable'
@@ -28,7 +31,7 @@ const SENSOR_PARAMS: Array<{
   { dataKey: 'temperature', label: 'Suhu (°C)', color: '#f43f5e', unit: ' °C' },       // rose-500
 ]
 
-type ViewMode = '6h' | '24h' | '48h' | '72h' | 'hourly'
+type ViewMode = '6h' | '24h' | '48h' | '72h' | 'hourly' | 'all'
 
 const VIEW_OPTIONS: Array<{ value: ViewMode; label: string }> = [
   { value: '6h', label: '6 jam terakhir' },
@@ -36,6 +39,7 @@ const VIEW_OPTIONS: Array<{ value: ViewMode; label: string }> = [
   { value: '48h', label: '48 jam terakhir' },
   { value: '72h', label: '72 jam terakhir' },
   { value: 'hourly', label: '7 hari (rata-rata per jam)' },
+  { value: 'all', label: 'Semua data (rata-rata per jam)' },
 ]
 
 const HOURLY_HOURS = 168
@@ -75,18 +79,19 @@ export default function SensorsPage() {
   const [view, setView] = useState<ViewMode>('24h')
   const [isExporting, setIsExporting] = useState(false)
   const [exportError, setExportError] = useState<string | null>(null)
-  const isHourly = view === 'hourly'
+  const isAll = view === 'all'
+  const isHourly = view === 'hourly' || isAll
   const hours = isHourly ? HOURLY_HOURS : Number.parseInt(view, 10)
 
   const handleExport = async () => {
     setIsExporting(true)
     setExportError(null)
     try {
-      const blob = IS_DEMO ? buildDemoCsvBlob() : await sensorsApi.exportCsv(hours)
+      const blob = IS_DEMO ? buildDemoCsvBlob() : await sensorsApi.exportCsv(hours, isAll)
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
-      link.download = `sensor-readings-${hours}h.csv`
+      link.download = isAll ? 'sensor-readings-all.csv' : `sensor-readings-${hours}h.csv`
       document.body.appendChild(link)
       link.click()
       link.remove()
@@ -99,7 +104,7 @@ export default function SensorsPage() {
   }
 
   const { data: history, isLoading: historyLoading } = useSensorHistory(hours, !isHourly)
-  const { data: hourly, isLoading: hourlyLoading } = useSensorHourly(HOURLY_HOURS, isHourly)
+  const { data: hourly, isLoading: hourlyLoading } = useSensorHourly(HOURLY_HOURS, isHourly, isAll)
   const { data: anomalies } = useSensorAnomalies(72)
   const { latestReading } = useWSStore()
 
@@ -109,6 +114,19 @@ export default function SensorsPage() {
   const chartData: Array<SensorReading | HourlySensorReading> = isHourly
     ? hourly ?? []
     : history ?? []
+
+  const historicalRange = useMemo(() => {
+    if (isAll || chartData.length === 0) return null
+    const first = toUtcDate(chartData[0].timestamp)
+    const last = toUtcDate(chartData[chartData.length - 1].timestamp)
+    if (!first || !last) return null
+    const ageHours = (Date.now() - last.getTime()) / 3_600_000
+    if (ageHours <= hours) return null
+    return {
+      start: format(first, 'dd MMM yyyy HH:mm', { locale: idLocale }),
+      end: format(last, 'dd MMM yyyy HH:mm', { locale: idLocale }),
+    }
+  }, [chartData, hours, isAll])
 
   // History dari API urut lama → baru (ascending). Tabel "Pembacaan Terbaru"
   // harus menampilkan data TERAKHIR dengan yang terbaru di atas. Reading live
@@ -163,6 +181,13 @@ export default function SensorsPage() {
         </div>
       )}
 
+      {historicalRange && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/60 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+          Belum ada pembacaan baru dalam {view === 'hourly' ? '7 hari' : `${hours} jam`} terakhir.
+          Menampilkan data historis terakhir ({historicalRange.start} – {historicalRange.end}).
+        </div>
+      )}
+
       {isLoading ? (
         <div className="grid sm:grid-cols-2 gap-4">
           {[1, 2, 3, 4].map((i) => (
@@ -187,9 +212,11 @@ export default function SensorsPage() {
 
       <section>
         <h2 className="text-xs font-medium text-muted-foreground uppercase tracking-widest mb-3">
-          {isHourly
-            ? 'Rata-rata per Jam (7 hari terakhir)'
-            : `Pembacaan Terbaru (${hours} jam terakhir)`}
+          {isAll
+            ? 'Rata-rata per Jam (Semua data)'
+            : isHourly
+              ? 'Rata-rata per Jam (7 hari terakhir)'
+              : `Pembacaan Terbaru (${hours} jam terakhir)`}
         </h2>
         <SensorTable data={latestRows} showSampleCount={isHourly} />
       </section>

@@ -28,7 +28,12 @@ async def get_dashboard_summary(db: AsyncSession = Depends(get_db)):
     latest = latest_result.scalar_one_or_none()
 
     # ── 24-hour trend (hourly averages) ───────────────────────────────────────
-    since_24h = datetime.utcnow() - timedelta(hours=24)
+    now = datetime.utcnow()
+    default_since_24h = now - timedelta(hours=24)
+    if latest is not None and latest.timestamp < default_since_24h:
+        since_24h = latest.timestamp - timedelta(hours=24)
+    else:
+        since_24h = default_since_24h
     trend_result = await db.execute(
         select(
             func.date_trunc("hour", SensorReading.timestamp).label("hour"),

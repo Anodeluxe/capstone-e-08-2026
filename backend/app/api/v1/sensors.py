@@ -14,18 +14,49 @@ from app.schemas.sensor import HourlySensorReadingOut, SensorReadingOut
 router = APIRouter(prefix="/sensors", tags=["Sensors"])
 
 
+async def resolve_sensor_window_start(
+    db: AsyncSession,
+    hours: int,
+    *,
+    now: datetime | None = None,
+) -> datetime | None:
+    """
+    Compute the UTC start timestamp for a `hours`-wide window.
+
+    Normally anchored to `now` (`now - timedelta(hours=hours)`). When no
+    readings fall within that live window (e.g. ESP32 has been offline),
+    falls back to anchoring on the latest recorded timestamp so historical
+    data remains visible. Returns `None` if no readings exist at all.
+    """
+    current_time = now or datetime.utcnow()
+    default_since = current_time - timedelta(hours=hours)
+    latest_ts = await db.scalar(select(func.max(SensorReading.timestamp)))
+    if latest_ts is None:
+        return None
+    if latest_ts < default_since:
+        return latest_ts - timedelta(hours=hours)
+    return default_since
+
+
 @router.get("/export")
 async def export_sensor_data(
     hours: int = Query(default=720, ge=1, le=2160),
+    all: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
 ):
     """Export raw readings and computed scores for offline ML analysis."""
-    since = datetime.utcnow() - timedelta(hours=hours)
-    result = await db.execute(
-        select(SensorReading)
-        .where(SensorReading.timestamp >= since)
-        .order_by(SensorReading.timestamp.asc())
-    )
+    query = select(SensorReading).order_by(SensorReading.timestamp.asc())
+    if not all:
+        since = await resolve_sensor_window_start(db, hours)
+        if since is None:
+            rows = []
+        else:
+            result = await db.execute(query.where(SensorReading.timestamp >= since))
+            rows = result.scalars()
+    else:
+        result = await db.execute(query)
+        rows = result.scalars()
+
     output = StringIO()
     fields = [
         "timestamp", "ph", "tds", "turbidity", "temperature", "water_level",
@@ -34,7 +65,7 @@ async def export_sensor_data(
     ]
     writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()
-    for row in result.scalars():
+    for row in rows:
         values = row.to_dict()
         writer.writerow({field: values.get(field) for field in fields})
 
@@ -68,10 +99,12 @@ async def get_sensor_history(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Return sensor readings for the last `hours` hours.
-    Optionally filter to show only readings where a specific parameter changed.
+    Return sensor readings for the last `hours` hours (falling back to the
+    latest `hours` of recorded data when no live readings exist in the window).
     """
-    since = datetime.utcnow() - timedelta(hours=hours)
+    since = await resolve_sensor_window_start(db, hours)
+    if since is None:
+        return []
     result = await db.execute(
         select(SensorReading)
         .where(SensorReading.timestamp >= since)
@@ -82,18 +115,19 @@ async def get_sensor_history(
 
 @router.get("/hourly", response_model=list[HourlySensorReadingOut])
 async def get_hourly_averages(
-    hours: int = Query(default=168, ge=1, le=720),
+    hours: int = Query(default=168, ge=1, le=2160),
+    all: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Return one row per hour for the last `hours` hours. Every numeric field is
-    the average of all samples inside that hour; `timestamp` is the bucket
-    start (e.g. 10:00:00). Hours without any reading are omitted.
+    Return one row per hour for the last `hours` hours (or all recorded hours
+    when `all=true`). Every numeric field is the average of all samples inside
+    that hour; `timestamp` is the bucket start (e.g. 10:00:00). Hours without
+    any reading are omitted.
     """
-    since = datetime.utcnow() - timedelta(hours=hours)
     bucket = func.date_trunc("hour", SensorReading.timestamp).label("hour")
 
-    result = await db.execute(
+    stmt = (
         select(
             bucket,
             func.avg(SensorReading.ph).label("ph"),
@@ -110,10 +144,17 @@ async def get_hourly_averages(
             func.min(SensorReading.anomaly_parameter).label("anomaly_parameter"),
             func.count(SensorReading.id).label("sample_count"),
         )
-        .where(SensorReading.timestamp >= since)
         .group_by(bucket)
         .order_by(bucket)
     )
+
+    if not all:
+        since = await resolve_sensor_window_start(db, hours)
+        if since is None:
+            return []
+        stmt = stmt.where(SensorReading.timestamp >= since)
+
+    result = await db.execute(stmt)
 
     def _round(value: float | None, digits: int = 2) -> float | None:
         return round(value, digits) if value is not None else None
@@ -145,7 +186,9 @@ async def get_anomaly_events(
     db: AsyncSession = Depends(get_db),
 ):
     """Return all readings flagged as sudden changes in the last N hours."""
-    since = datetime.utcnow() - timedelta(hours=hours)
+    since = await resolve_sensor_window_start(db, hours)
+    if since is None:
+        return []
     result = await db.execute(
         select(SensorReading)
         .where(SensorReading.timestamp >= since)

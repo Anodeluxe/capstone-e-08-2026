@@ -36,6 +36,14 @@ export default function SensorChart({
   unit = '',
   connectNulls = true,
 }: Props) {
+  const firstDate = data.length > 0 ? toUtcDate(data[0].timestamp) : null
+  const lastDate = data.length > 1 ? toUtcDate(data[data.length - 1].timestamp) : null
+  const spanHours =
+    firstDate && lastDate
+      ? (lastDate.getTime() - firstDate.getTime()) / 3_600_000
+      : 0
+  const xTickFormat = spanHours > 24 ? 'dd MMM' : 'HH:mm'
+
   return (
     <div
       className="rounded-xl border border-border bg-card p-4"
@@ -50,7 +58,7 @@ export default function SensorChart({
             dataKey="timestamp"
             tickFormatter={(v: string) => {
               const d = toUtcDate(v)
-              return d ? format(d, 'HH:mm', { locale: idLocale }) : v
+              return d ? format(d, xTickFormat, { locale: idLocale }) : v
             }}
             tick={{ fontSize: 10, fontFamily: 'var(--font-mono)' }}
             interval="preserveStartEnd"

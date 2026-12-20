@@ -35,10 +35,10 @@ export function useSensorHistory(hours = 24, enabled = true) {
   })
 }
 
-export function useSensorHourly(hours = 168, enabled = true) {
+export function useSensorHourly(hours = 168, enabled = true, all = false) {
   return useQuery({
-    queryKey: ['sensors', 'hourly', hours],
-    queryFn: () => sensorsApi.hourly(hours),
+    queryKey: ['sensors', 'hourly', all ? 'all' : hours],
+    queryFn: () => sensorsApi.hourly(hours, all),
     refetchInterval: IS_DEMO ? false : 60_000,
     enabled: !IS_DEMO && enabled,
     initialData: IS_DEMO ? mockHourlyReadings : undefined,
